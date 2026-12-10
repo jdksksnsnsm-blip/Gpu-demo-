@@ -1,388 +1,1086 @@
+```html
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GPU Photo Lab (WebGPU)</title>
-<style>
-  :root { --bg:#0e1116; --ink:#e8ecf2; --muted:#8f9bad; --card:#171c25; --line:#283040; --accent:#76e0a4; --warn:#ff9d7a; }
-  @media (prefers-color-scheme: light) {
-    :root { --bg:#f3f5f8; --ink:#161b24; --muted:#586376; --card:#ffffff; --line:#d6dce6; --accent:#0f7a46; --warn:#b4411b; }
-  }
-  * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, sans-serif; }
-  main { max-width:860px; margin:0 auto; padding:24px 16px 56px; }
-  h1 { font-size:1.6rem; margin:0 0 4px; }
-  .lead { color:var(--muted); margin:0 0 18px; }
-  .panel { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:14px; }
-  canvas { width:100%; height:auto; border-radius:10px; display:block; background:var(--line); }
-  .controls { display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px; align-items:end; }
-  label { display:block; font-weight:600; font-size:.9rem; margin-bottom:6px; }
-  select, input[type=range] { width:100%; font:inherit; }
-  select { padding:9px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--ink); }
-  button, .filebtn { font:inherit; font-weight:600; padding:10px 14px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#06150d; cursor:pointer; text-align:center; display:block; }
-  @media (prefers-color-scheme: light) { button, .filebtn { color:#fff; } }
-  button.alt, .filebtn.alt { background:transparent; color:var(--accent); }
-  button:disabled { opacity:.5; cursor:not-allowed; }
-  button:focus-visible, select:focus-visible, input:focus-visible, .filebtn:focus-within { outline:3px solid var(--accent); outline-offset:2px; }
-  #photo { position:absolute; opacity:0; width:1px; height:1px; }
-  .stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin-top:12px; }
-  .stat { border:1px solid var(--line); border-radius:10px; padding:10px; }
-  .stat b { display:block; font-size:1.25rem; font-variant-numeric:tabular-nums; }
-  .stat span { color:var(--muted); font-size:.85rem; }
-  #msg { color:var(--warn); font-weight:600; margin:0 0 12px; }
-  .note { color:var(--muted); font-size:.88rem; margin-top:12px; }
-  details { margin-top:6px; } summary { cursor:pointer; font-weight:600; }
-  pre { overflow-x:auto; font-size:.8rem; line-height:1.45; margin:10px 0 0; }
-</style>
-</head>
-<body>
-<main>
-  <h1>GPU Photo Lab</h1>
-  <p class="lead">Photo ya webcam par filter lagao. Har pixel ka kaam GPU ke hazaron threads ek saath karte hain. Phir CPU se compare karke khud fark dekho.</p>
-  <p id="msg" role="alert" hidden></p>
-
-  <div class="panel">
-    <canvas id="view" width="800" height="500"></canvas>
-    <div class="stats">
-      <div class="stat"><b id="sGpu">-</b><span>GPU: filter chalane ka time</span></div>
-      <div class="stat"><b id="sTotal">-</b><span>GPU: wapas lene ke saath</span></div>
-      <div class="stat"><b id="sCpu">-</b><span>CPU: wahi filter</span></div>
-      <div class="stat"><b id="sInfo">-</b><span id="sInfoL">Image size</span></div>
-    </div>
-  </div>
-
-  <div class="panel">
-    <div class="controls">
-      <div>
-        <label for="mode">Filter</label>
-        <select id="mode">
-          <option value="0">Original</option>
-          <option value="1">Black &amp; white</option>
-          <option value="2">Negative (invert)</option>
-          <option value="3">Sepia</option>
-          <option value="4" selected>Blur</option>
-          <option value="5">Edge detection</option>
-          <option value="6">Pixelate</option>
-        </select>
-      </div>
-      <div>
-        <label for="k">Strength: <span id="kv">8</span></label>
-        <input id="k" type="range" min="1" max="20" value="8">
-      </div>
-      <label class="filebtn alt" for="photo" style="margin:0">Apni photo choose karo
-        <input id="photo" type="file" accept="image/*">
-      </label>
-      <button id="cam">Webcam chalu karo</button>
-      <button id="cmp" class="alt">CPU se compare karo</button>
-    </div>
-    <p class="note">Blur ki strength badhao (10-20) aur CPU compare dabao. Har pixel ke aas-paas ke hazaron pixels jodne padte hain, yahan GPU ka fayda saaf dikhta hai. Bade blur par CPU kuch second le sakta hai, tab page thodi der ruk sakta hai.</p>
-  </div>
-
-  <div class="panel">
-    <details>
-      <summary>GPU par chalne wala code dekho</summary>
-      <pre>@compute @workgroup_size(16, 16)
-fn main(@builtin(global_invocation_id) id: vec3&lt;u32&gt;) {
-  // har thread = ek pixel
-  let c = px(i32(id.x), i32(id.y));
-  let l = dot(c.rgb, vec3&lt;f32&gt;(0.299, 0.587, 0.114));
-  dst[id.y * p.w + id.x] = pack4x8unorm(vec4&lt;f32&gt;(l, l, l, c.a));
-}</pre>
-    </details>
-    <p class="note">Ye NVIDIA CUDA nahi, WebGPU hai. Isliye NVIDIA, AMD aur Apple teeno ki GPU par chalta hai. Photo aur webcam frame aapke browser me hi rehte hain, kahin upload nahi hote.</p>
-  </div>
-</main>
-
-<script>
-const $ = (id) => document.getElementById(id);
-const view = $("view"), vctx = view.getContext("2d");
-const MAX_SIDE = 1600;
-
-const shader = `
-struct P { w: u32, h: u32, mode: u32, k: u32 };
-@group(0) @binding(0) var<storage, read> src: array<u32>;
-@group(0) @binding(1) var<storage, read_write> dst: array<u32>;
-@group(0) @binding(2) var<uniform> p: P;
-
-fn px(x: i32, y: i32) -> vec4<f32> {
-  let cx = clamp(x, 0, i32(p.w) - 1);
-  let cy = clamp(y, 0, i32(p.h) - 1);
-  return unpack4x8unorm(src[u32(cy) * p.w + u32(cx)]);
-}
-fn lum(c: vec4<f32>) -> f32 { return dot(c.rgb, vec3<f32>(0.299, 0.587, 0.114)); }
-
-@compute @workgroup_size(16, 16)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-  if (id.x >= p.w || id.y >= p.h) { return; }
-  let x = i32(id.x);
-  let y = i32(id.y);
-  let c = px(x, y);
-  var o = c;
-  switch p.mode {
-    case 1u: { let l = lum(c); o = vec4<f32>(l, l, l, c.a); }
-    case 2u: { o = vec4<f32>(1.0 - c.rgb, c.a); }
-    case 3u: {
-      let r = dot(c.rgb, vec3<f32>(0.393, 0.769, 0.189));
-      let g = dot(c.rgb, vec3<f32>(0.349, 0.686, 0.168));
-      let b = dot(c.rgb, vec3<f32>(0.272, 0.534, 0.131));
-      o = vec4<f32>(min(vec3<f32>(r, g, b), vec3<f32>(1.0)), c.a);
-    }
-    case 4u: {
-      let r = i32(p.k);
-      var s = vec4<f32>(0.0);
-      for (var dy = -r; dy <= r; dy++) {
-        for (var dx = -r; dx <= r; dx++) { s += px(x + dx, y + dy); }
-      }
-      o = s / f32((2 * r + 1) * (2 * r + 1));
-    }
-    case 5u: {
-      let tl = lum(px(x-1,y-1)); let t = lum(px(x,y-1)); let tr = lum(px(x+1,y-1));
-      let l = lum(px(x-1,y));                              let rr = lum(px(x+1,y));
-      let bl = lum(px(x-1,y+1)); let b = lum(px(x,y+1)); let br = lum(px(x+1,y+1));
-      let gx = -tl - 2.0*l - bl + tr + 2.0*rr + br;
-      let gy = -tl - 2.0*t - tr + bl + 2.0*b + br;
-      let m = min(length(vec2<f32>(gx, gy)), 1.0);
-      o = vec4<f32>(m, m, m, c.a);
-    }
-    case 6u: {
-      let bs = max(1, i32(p.k) * 2);
-      o = px((x / bs) * bs + bs / 2, (y / bs) * bs + bs / 2);
-    }
-    default: {}
-  }
-  dst[id.y * p.w + id.x] = pack4x8unorm(o);
-}`;
-
-let device, pipeline, uniformBuf, bufs = { bytes: 0 };
-
-async function initGPU() {
-  if (device) return;
-  if (!navigator.gpu) throw new Error("Is browser me WebGPU nahi hai. Desktop Chrome ya Edge (latest) me kholo.");
-  const adapter = await navigator.gpu.requestAdapter();
-  if (!adapter) throw new Error("Is device par GPU adapter nahi mila.");
-  device = await adapter.requestDevice();
-  const module = device.createShaderModule({ code: shader });
-  pipeline = device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "main" } });
-  uniformBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-}
-
-function ensureBuffers(bytes) {
-  if (bufs.bytes === bytes) return;
-  ["inBuf", "outBuf", "readBuf"].forEach((n) => bufs[n] && bufs[n].destroy());
-  const U = GPUBufferUsage;
-  bufs.inBuf = device.createBuffer({ size: bytes, usage: U.STORAGE | U.COPY_DST });
-  bufs.outBuf = device.createBuffer({ size: bytes, usage: U.STORAGE | U.COPY_SRC });
-  bufs.readBuf = device.createBuffer({ size: bytes, usage: U.MAP_READ | U.COPY_DST });
-  bufs.bind = device.createBindGroup({
-    layout: pipeline.getBindGroupLayout(0),
-    entries: [
-      { binding: 0, resource: { buffer: bufs.inBuf } },
-      { binding: 1, resource: { buffer: bufs.outBuf } },
-      { binding: 2, resource: { buffer: uniformBuf } }
-    ]
-  });
-  bufs.bytes = bytes;
-}
-
-async function runGPU(img, mode, k) {
-  await initGPU();
-  const bytes = img.width * img.height * 4;
-  ensureBuffers(bytes);
-  const t0 = performance.now();
-  device.queue.writeBuffer(bufs.inBuf, 0, img.data);
-  device.queue.writeBuffer(uniformBuf, 0, new Uint32Array([img.width, img.height, mode, k]));
-  const enc = device.createCommandEncoder();
-  const pass = enc.beginComputePass();
-  pass.setPipeline(pipeline);
-  pass.setBindGroup(0, bufs.bind);
-  pass.dispatchWorkgroups(Math.ceil(img.width / 16), Math.ceil(img.height / 16));
-  pass.end();
-  device.queue.submit([enc.finish()]);
-  await device.queue.onSubmittedWorkDone();
-  const t1 = performance.now();
-  const enc2 = device.createCommandEncoder();
-  enc2.copyBufferToBuffer(bufs.outBuf, 0, bufs.readBuf, 0, bytes);
-  device.queue.submit([enc2.finish()]);
-  await bufs.readBuf.mapAsync(GPUMapMode.READ);
-  const out = new Uint8ClampedArray(bufs.readBuf.getMappedRange().slice(0));
-  bufs.readBuf.unmap();
-  return { out, gpu: t1 - t0, total: performance.now() - t0 };
-}
-
-// Same filters on the CPU, for the comparison button
-function runCPU(img, mode, k) {
-  const { width: w, height: h, data } = img;
-  const out = new Uint8ClampedArray(data.length);
-  const cl = (v, m) => (v < 0 ? 0 : v > m ? m : v);
-  const idx = (x, y) => (cl(y, h - 1) * w + cl(x, w - 1)) * 4;
-  const lum = (x, y) => { const i = idx(x, y); return 0.299 * data[i] + 0.587 * data[i+1] + 0.114 * data[i+2]; };
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const o = (y * w + x) * 4;
-      let r = data[o], g = data[o+1], b = data[o+2];
-      const a = data[o+3];
-      if (mode === 1) { r = g = b = lum(x, y); }
-      else if (mode === 2) { r = 255 - r; g = 255 - g; b = 255 - b; }
-      else if (mode === 3) {
-        const R = r, G = g, B = b;
-        r = 0.393*R + 0.769*G + 0.189*B; g = 0.349*R + 0.686*G + 0.168*B; b = 0.272*R + 0.534*G + 0.131*B;
-      } else if (mode === 4) {
-        let sr = 0, sg = 0, sb = 0;
-        for (let dy = -k; dy <= k; dy++) for (let dx = -k; dx <= k; dx++) {
-          const i = idx(x + dx, y + dy); sr += data[i]; sg += data[i+1]; sb += data[i+2];
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Bolt & Nut Counter — Stage 1 Demo</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Inter Font -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #09090b; /* zinc-950 */
+            color: #f4f4f5; /* zinc-100 */
+            -webkit-tap-highlight-color: transparent;
         }
-        const n = (2*k + 1) * (2*k + 1); r = sr / n; g = sg / n; b = sb / n;
-      } else if (mode === 5) {
-        const gx = -lum(x-1,y-1) - 2*lum(x-1,y) - lum(x-1,y+1) + lum(x+1,y-1) + 2*lum(x+1,y) + lum(x+1,y+1);
-        const gy = -lum(x-1,y-1) - 2*lum(x,y-1) - lum(x+1,y-1) + lum(x-1,y+1) + 2*lum(x,y+1) + lum(x+1,y+1);
-        r = g = b = Math.hypot(gx, gy);
-      } else if (mode === 6) {
-        const bs = Math.max(1, k * 2);
-        const i = idx(Math.floor(x / bs) * bs + (bs >> 1), Math.floor(y / bs) * bs + (bs >> 1));
-        r = data[i]; g = data[i+1]; b = data[i+2];
-      }
-      out[o] = r; out[o+1] = g; out[o+2] = b; out[o+3] = a;
-    }
-  }
-  return out;
-}
+        /* Custom range slider for dark industrial look */
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            background: #27272a;
+            height: 6px;
+            border-radius: 9999px;
+            outline: none;
+        }
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 20px;
+            height: 20px;
+            border-radius: 50%;
+            background: #10b981;
+            cursor: pointer;
+            border: 2px solid #09090b;
+            box-shadow: 0 0 8px rgba(16, 185, 129, 0.5);
+        }
+        .status-glow-ok {
+            box-shadow: 0 0 20px rgba(16, 185, 129, 0.25);
+        }
+        .status-glow-short {
+            box-shadow: 0 0 20px rgba(245, 158, 11, 0.2);
+        }
+        .status-glow-extra {
+            box-shadow: 0 0 20px rgba(239, 68, 68, 0.25);
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col items-center pb-10">
 
-// ---------- app state ----------
-let source = null;          // ImageData
-let live = false, stream = null, video = null;
-let busy = false, pending = false;
+    <!-- Main Mobile-First Container -->
+    <div class="w-full max-w-lg px-3 pt-3 flex flex-col gap-3">
 
-const mode = () => parseInt($("mode").value, 10);
-const strength = () => parseInt($("k").value, 10);
-const fmtMs = (v) => (v < 10 ? v.toFixed(1) : Math.round(v)) + " ms";
+        <!-- Header -->
+        <header class="flex items-center justify-between bg-zinc-900 border border-zinc-800 rounded-2xl px-4 py-3">
+            <div>
+                <div class="flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                    <h1 class="text-base sm:text-lg font-extrabold tracking-tight text-white">Parts Counter AI</h1>
+                </div>
+                <p class="text-[11px] text-zinc-400">Stage 1 Browser Demo • ₹0 Hardware</p>
+            </div>
+            <div class="flex items-center gap-2">
+                <span id="fpsBadge" class="text-[11px] font-mono bg-zinc-800 text-emerald-400 px-2 py-1 rounded-lg border border-zinc-700">-- FPS</span>
+                <button id="beepToggleBtn" class="p-2 rounded-xl bg-zinc-800 border border-zinc-700 text-emerald-400 hover:bg-zinc-700 transition" title="Toggle Match Beep Sound">
+                    <!-- Sound On Icon -->
+                    <svg id="soundOnIcon" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"/>
+                    </svg>
+                    <!-- Sound Off Icon -->
+                    <svg id="soundOffIcon" class="w-4 h-4 hidden text-zinc-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15zM17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2"/>
+                    </svg>
+                </button>
+            </div>
+        </header>
 
-function showError(e) { const m = $("msg"); m.textContent = e.message || String(e); m.hidden = false; }
-function clearError() { $("msg").hidden = true; }
+        <!-- Input Source Tabs -->
+        <nav class="grid grid-cols-3 gap-1.5 bg-zinc-900 p-1.5 rounded-2xl border border-zinc-800">
+            <button id="tabDemo" class="tab-btn py-2.5 px-2 rounded-xl text-xs font-bold transition bg-emerald-600 text-white shadow">
+                🧪 Sample Demo
+            </button>
+            <button id="tabCamera" class="tab-btn py-2.5 px-2 rounded-xl text-xs font-bold transition text-zinc-400 hover:text-white hover:bg-zinc-800">
+                📷 Live Camera
+            </button>
+            <button id="tabUpload" class="tab-btn py-2.5 px-2 rounded-xl text-xs font-bold transition text-zinc-400 hover:text-white hover:bg-zinc-800">
+                🖼️ Upload Photo
+            </button>
+        </nav>
 
-function setSource(imgData) {
-  source = imgData;
-  view.width = imgData.width; view.height = imgData.height;
-  $("sInfo").textContent = imgData.width + "×" + imgData.height;
-  $("sInfoL").textContent = ((imgData.width * imgData.height) / 1e6).toFixed(2) + " megapixel";
-  $("sCpu").textContent = "-";
-}
+        <!-- Inline Notification / Error Banner -->
+        <div id="msgBanner" class="hidden bg-amber-950/80 border border-amber-700/60 text-amber-200 text-xs px-3.5 py-2.5 rounded-xl flex items-center justify-between gap-2">
+            <span id="msgBannerText"></span>
+            <button onclick="document.getElementById('msgBanner').classList.add('hidden')" class="text-amber-400 font-bold px-1">✕</button>
+        </div>
 
-async function apply() {
-  if (!source || live) return;
-  if (busy) { pending = true; return; }
-  busy = true;
-  try {
-    clearError();
-    const r = await runGPU(source, mode(), strength());
-    vctx.putImageData(new ImageData(r.out, source.width, source.height), 0, 0);
-    $("sGpu").textContent = fmtMs(r.gpu);
-    $("sTotal").textContent = fmtMs(r.total);
-  } catch (e) { showError(e); }
-  busy = false;
-  if (pending) { pending = false; apply(); }
-}
+        <!-- Main Viewport Card -->
+        <div class="relative bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden shadow-xl">
+            <!-- Hidden Video & File Input -->
+            <video id="cameraVideo" class="hidden" playsinline muted autoplay></video>
+            <input type="file" id="photoInput" accept="image/*" class="hidden">
 
-function defaultImage() {
-  const c = document.createElement("canvas"); c.width = 800; c.height = 500;
-  const x = c.getContext("2d");
-  const g = x.createLinearGradient(0, 0, 800, 500);
-  g.addColorStop(0, "#ff7a59"); g.addColorStop(0.5, "#ffd166"); g.addColorStop(1, "#2ec4b6");
-  x.fillStyle = g; x.fillRect(0, 0, 800, 500);
-  const cols = ["#1d3557", "#e63946", "#f1faee", "#457b9d", "#8338ec"];
-  for (let i = 0; i < 26; i++) {
-    x.fillStyle = cols[i % cols.length];
-    x.beginPath(); x.arc((i * 173) % 800, 60 + ((i * 97) % 380), 22 + (i * 11) % 60, 0, Math.PI * 2); x.fill();
-  }
-  x.fillStyle = "#111"; x.font = "bold 84px system-ui, sans-serif"; x.fillText("GPU", 280, 285);
-  return x.getImageData(0, 0, 800, 500);
-}
+            <!-- Display Canvas -->
+            <div class="relative w-full aspect-[4/3] bg-black flex items-center justify-center overflow-hidden">
+                <canvas id="displayCanvas" class="w-full h-full object-contain block"></canvas>
 
-async function loadFile(file) {
-  stopLive();
-  const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
-  const s = Math.min(1, MAX_SIDE / Math.max(bmp.width, bmp.height));
-  const w = Math.round(bmp.width * s), h = Math.round(bmp.height * s);
-  const c = document.createElement("canvas"); c.width = w; c.height = h;
-  const x = c.getContext("2d", { willReadFrequently: true });
-  x.drawImage(bmp, 0, 0, w, h); bmp.close();
-  setSource(x.getImageData(0, 0, w, h));
-  apply();
-}
+                <!-- Top-Left Overlay Tag -->
+                <div class="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                    <span id="sourceTag" class="bg-black/70 backdrop-blur-sm text-[11px] font-semibold text-zinc-200 px-2.5 py-1 rounded-lg border border-white/10">
+                        Sample Mode
+                    </span>
+                    <button id="maskToggleBtn" class="bg-black/70 backdrop-blur-sm text-[11px] font-semibold text-zinc-300 px-2.5 py-1 rounded-lg border border-white/10 hover:bg-zinc-800">
+                        Mask: OFF
+                    </button>
+                </div>
 
-// ---------- webcam ----------
-async function startLive() {
-  try {
-    clearError();
-    await initGPU();
-    stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
-    video = document.createElement("video");
-    video.srcObject = stream; video.muted = true; video.playsInline = true;
-    await video.play();
-    live = true;
-    $("cam").textContent = "Webcam band karo";
-    const c = document.createElement("canvas");
-    c.width = video.videoWidth || 640; c.height = video.videoHeight || 480;
-    const x = c.getContext("2d", { willReadFrequently: true });
-    view.width = c.width; view.height = c.height;
-    $("sInfo").textContent = "-"; $("sInfoL").textContent = "Live FPS";
-    let frames = 0, last = performance.now();
-    const loop = async () => {
-      if (!live) return;
-      x.drawImage(video, 0, 0, c.width, c.height);
-      const frame = x.getImageData(0, 0, c.width, c.height);
-      try {
-        const r = await runGPU(frame, mode(), strength());
-        vctx.putImageData(new ImageData(r.out, c.width, c.height), 0, 0);
-        $("sGpu").textContent = fmtMs(r.gpu); $("sTotal").textContent = fmtMs(r.total);
-      } catch (e) { showError(e); stopLive(); return; }
-      frames++;
-      const now = performance.now();
-      if (now - last > 1000) { $("sInfo").textContent = Math.round(frames * 1000 / (now - last)); frames = 0; last = now; }
-      requestAnimationFrame(loop);
-    };
-    loop();
-  } catch (e) {
-    showError(e.name === "NotAllowedError" ? new Error("Webcam ki permission nahi mili.") : e);
-    stopLive();
-  }
-}
+                <!-- Mode-Specific Floating Action Controls (Bottom of Canvas) -->
+                <div class="absolute bottom-2.5 inset-x-2.5 flex items-center justify-between gap-2">
+                    <!-- Demo Controls -->
+                    <div id="demoControls" class="flex items-center gap-2 w-full justify-between">
+                        <span class="bg-black/70 backdrop-blur-sm text-[11px] text-zinc-300 px-2.5 py-1.5 rounded-lg">
+                            Synthetic bolts & nuts
+                        </span>
+                        <button id="randomizeBtn" class="bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white text-xs font-bold px-3.5 py-2 rounded-xl shadow-lg transition">
+                            🎲 Randomize Parts
+                        </button>
+                    </div>
 
-function stopLive() {
-  live = false;
-  if (stream) stream.getTracks().forEach((t) => t.stop());
-  stream = null; video = null;
-  $("cam").textContent = "Webcam chalu karo";
-  if (source) { setSource(source); apply(); }
-}
+                    <!-- Camera Controls -->
+                    <div id="cameraControls" class="hidden items-center gap-2 w-full justify-between">
+                        <button id="switchCamBtn" class="bg-zinc-900/85 hover:bg-zinc-800 active:scale-95 text-white text-xs font-semibold px-3 py-2 rounded-xl border border-zinc-700 backdrop-blur-sm transition">
+                            🔄 Flip Cam
+                        </button>
+                        <button id="freezeBtn" class="bg-amber-600 hover:bg-amber-500 active:scale-95 text-white text-xs font-bold px-4 py-2 rounded-xl shadow-lg transition">
+                            ⏸️ Freeze
+                        </button>
+                    </div>
 
-// ---------- events ----------
-$("mode").addEventListener("change", apply);
-$("k").addEventListener("input", () => { $("kv").textContent = $("k").value; apply(); });
-$("photo").addEventListener("change", (e) => { if (e.target.files[0]) loadFile(e.target.files[0]).catch(showError); e.target.value = ""; });
-$("cam").addEventListener("click", () => (live ? stopLive() : startLive()));
-$("cmp").addEventListener("click", () => {
-  if (!source || live) { showError(new Error("CPU compare ke liye pehle webcam band karo, photo par chalao.")); return; }
-  clearError();
-  $("cmp").disabled = true; $("sCpu").textContent = "chal raha hai...";
-  setTimeout(() => {
-    const t = performance.now();
-    runCPU(source, mode(), strength());
-    const ms = performance.now() - t;
-    $("sCpu").textContent = fmtMs(ms);
-    $("cmp").disabled = false;
-  }, 50);
-});
+                    <!-- Upload Controls -->
+                    <div id="uploadControls" class="hidden items-center gap-2 w-full justify-between">
+                        <span class="bg-black/70 backdrop-blur-sm text-[11px] text-zinc-300 px-2.5 py-1.5 rounded-lg truncate max-w-[55%]" id="uploadFileName">
+                            No photo selected
+                        </span>
+                        <button id="pickPhotoBtn" class="bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white text-xs font-bold px-3.5 py-2 rounded-xl shadow-lg transition">
+                            📂 Pick Photo
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
 
-// ---------- start ----------
-setSource(defaultImage());
-if (!navigator.gpu) {
-  showError(new Error("Is browser me WebGPU nahi hai. Desktop Chrome ya Edge (latest) me kholo."));
-  vctx.putImageData(source, 0, 0);
-} else {
-  apply();
-}
-</script>
+        <!-- Big Count & Batch Verification Dashboard -->
+        <section id="statusCard" class="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 transition-all duration-200">
+            <div class="grid grid-cols-2 gap-3 items-center">
+                <!-- Detected Count -->
+                <div class="bg-zinc-950/80 border border-zinc-800 rounded-xl p-3 text-center">
+                    <p class="text-[11px] uppercase tracking-wider text-zinc-400 font-semibold">Detected Count</p>
+                    <p id="detectedCountEl" class="text-5xl font-extrabold text-emerald-400 leading-none my-1 tabular-nums">0</p>
+                    <p class="text-[10px] text-zinc-500">Live Ginti</p>
+                </div>
+
+                <!-- Target Count & Batch Status -->
+                <div class="flex flex-col gap-2">
+                    <div class="bg-zinc-950/80 border border-zinc-800 rounded-xl p-2 flex items-center justify-between">
+                        <button id="targetMinusBtn" class="w-9 h-9 rounded-lg bg-zinc-800 hover:bg-zinc-700 active:scale-95 text-white font-bold text-lg flex items-center justify-center">−</button>
+                        <div class="text-center">
+                            <p class="text-[10px] uppercase text-zinc-400 font-semibold">Target</p>
+                            <input id="targetInput" type="number" min="1" max="500" value="10" class="w-14 bg-transparent text-center text-xl font-extrabold text-white focus:outline-none tabular-nums">
+                        </div>
+                        <button id="targetPlusBtn" class="w-9 h-9 rounded-lg bg-zinc-800 hover:bg-zinc-700 active:scale-95 text-white font-bold text-lg flex items-center justify-center">+</button>
+                    </div>
+
+                    <!-- Live Status Badge -->
+                    <div id="statusBadge" class="w-full py-2 px-3 rounded-xl text-center font-extrabold text-xs tracking-wide border bg-amber-500/15 text-amber-400 border-amber-500/30">
+                        SHORT (-10)
+                    </div>
+                </div>
+            </div>
+
+            <!-- Save Batch Button -->
+            <button id="saveBatchBtn" class="mt-3 w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-bold text-sm shadow-lg transition flex items-center justify-center gap-2">
+                <span>💾 Save Batch to Log</span>
+                <span class="text-xs font-normal text-emerald-100">(Ginti Save Karein)</span>
+            </button>
+        </section>
+
+        <!-- Vision Tuning Controls -->
+        <section class="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 flex flex-col gap-3.5">
+            <div class="flex items-center justify-between">
+                <h2 class="text-xs font-bold uppercase tracking-wider text-zinc-300">Vision Settings</h2>
+                <span class="text-[11px] text-zinc-500">White paper par bolts rakhein</span>
+            </div>
+
+            <!-- Background Mode Toggle -->
+            <div class="grid grid-cols-2 gap-2">
+                <button id="bgLightBtn" class="py-2 px-2.5 rounded-xl text-xs font-semibold border transition bg-zinc-100 text-zinc-900 border-white">
+                    ⬜ Dark Parts / White Paper
+                </button>
+                <button id="bgDarkBtn" class="py-2 px-2.5 rounded-xl text-xs font-semibold border transition bg-zinc-950 text-zinc-400 border-zinc-800 hover:text-zinc-200">
+                    ⬛ Shiny Parts / Dark Mat
+                </button>
+            </div>
+
+            <!-- Auto Otsu Threshold Toggle -->
+            <div class="flex items-center justify-between bg-zinc-950/60 border border-zinc-800 rounded-xl px-3 py-2.5">
+                <div>
+                    <p class="text-xs font-semibold text-zinc-200">Auto Otsu Threshold</p>
+                    <p class="text-[10px] text-zinc-400">Light ke hisaab se auto-adjust</p>
+                </div>
+                <label class="relative inline-flex items-center cursor-pointer">
+                    <input type="checkbox" id="autoOtsuToggle" class="sr-only peer" checked>
+                    <div class="w-11 h-6 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-500"></div>
+                </label>
+            </div>
+
+            <!-- Manual Threshold Slider -->
+            <div id="manualThreshContainer" class="opacity-45 pointer-events-none transition-opacity">
+                <div class="flex justify-between text-xs mb-1.5">
+                    <span class="text-zinc-300 font-medium">Threshold Sensitivity</span>
+                    <span id="threshValLabel" class="font-mono text-emerald-400 font-bold">130</span>
+                </div>
+                <input id="threshSlider" type="range" min="20" max="235" value="130" class="w-full">
+            </div>
+
+            <!-- Min Part Size Slider -->
+            <div>
+                <div class="flex justify-between text-xs mb-1.5">
+                    <span class="text-zinc-300 font-medium">Min Part Size <span class="text-zinc-500 font-normal">(Dhool/noise hatayein)</span></span>
+                    <span id="minSizeValLabel" class="font-mono text-emerald-400 font-bold">35 px</span>
+                </div>
+                <input id="minSizeSlider" type="range" min="10" max="300" value="35" class="w-full">
+            </div>
+        </section>
+
+        <!-- Collapsible Tips for Best Accuracy -->
+        <details class="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden group">
+            <summary class="px-4 py-3 text-xs font-bold text-amber-400 cursor-pointer flex items-center justify-between list-none select-none">
+                <span>💡 Tips for Best Accuracy (Sahi ginti ke liye)</span>
+                <span class="text-zinc-500 group-open:rotate-180 transition-transform">▼</span>
+            </summary>
+            <ul class="px-4 pb-3.5 pt-1 text-xs text-zinc-300 space-y-1.5 border-t border-zinc-800/80">
+                <li>• <strong>Alag-alag rakhein:</strong> Bolts/nuts ek doosre se chipke (touch) nahi hone chahiye.</li>
+                <li>• <strong>Saaf background:</strong> Kale/metal bolts ke neeche plain white A4 paper rakhein.</li>
+                <li>• <strong>Seedhi roshni:</strong> Upar se achhi light rakhein taaki gehri shadow (parchhayi) na bane.</li>
+                <li>• <strong>Mask Check:</strong> Agar ginti galat ho, upar <em>Mask: ON</em> karke dekhein ki parts safed dikh rahe hain ya nahi.</li>
+            </ul>
+        </details>
+
+        <!-- Count Logger Section -->
+        <section class="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 flex flex-col gap-3">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h2 class="text-xs font-bold uppercase tracking-wider text-zinc-300">Batch Log</h2>
+                    <p class="text-[11px] text-zinc-400">
+                        Batches: <strong id="totalBatchesEl" class="text-white">0</strong> •
+                        Total Parts: <strong id="totalPartsEl" class="text-emerald-400">0</strong>
+                    </p>
+                </div>
+                <button id="clearLogBtn" class="text-xs text-zinc-400 hover:text-red-400 bg-zinc-800 hover:bg-zinc-800/80 px-3 py-1.5 rounded-lg border border-zinc-700 transition">
+                    🗑️ Clear Log
+                </button>
+            </div>
+
+            <div id="logList" class="flex flex-col gap-1.5 max-h-56 overflow-y-auto pr-1">
+                <p id="emptyLogMsg" class="text-xs text-zinc-500 text-center py-4">Abhi koi batch save nahi hua hai.</p>
+            </div>
+        </section>
+
+    </div>
+
+    <script>
+        /**
+         * Industrial Parts / Bolt & Nut Counter (Stage 1 ₹0 Browser Demo)
+         * 100% Client-Side Computer Vision using HTML5 Canvas & TypedArrays
+         */
+
+        // --- DOM Elements ---
+        const displayCanvas = document.getElementById('displayCanvas');
+        const displayCtx = displayCanvas.getContext('2d', { alpha: false });
+        const cameraVideo = document.getElementById('cameraVideo');
+        const photoInput = document.getElementById('photoInput');
+
+        const tabDemo = document.getElementById('tabDemo');
+        const tabCamera = document.getElementById('tabCamera');
+        const tabUpload = document.getElementById('tabUpload');
+
+        const demoControls = document.getElementById('demoControls');
+        const cameraControls = document.getElementById('cameraControls');
+        const uploadControls = document.getElementById('uploadControls');
+        const sourceTag = document.getElementById('sourceTag');
+
+        const randomizeBtn = document.getElementById('randomizeBtn');
+        const switchCamBtn = document.getElementById('switchCamBtn');
+        const freezeBtn = document.getElementById('freezeBtn');
+        const pickPhotoBtn = document.getElementById('pickPhotoBtn');
+        const uploadFileName = document.getElementById('uploadFileName');
+        const maskToggleBtn = document.getElementById('maskToggleBtn');
+
+        const detectedCountEl = document.getElementById('detectedCountEl');
+        const targetInput = document.getElementById('targetInput');
+        const targetMinusBtn = document.getElementById('targetMinusBtn');
+        const targetPlusBtn = document.getElementById('targetPlusBtn');
+        const statusBadge = document.getElementById('statusBadge');
+        const statusCard = document.getElementById('statusCard');
+        const fpsBadge = document.getElementById('fpsBadge');
+
+        const bgLightBtn = document.getElementById('bgLightBtn');
+        const bgDarkBtn = document.getElementById('bgDarkBtn');
+        const autoOtsuToggle = document.getElementById('autoOtsuToggle');
+        const manualThreshContainer = document.getElementById('manualThreshContainer');
+        const threshSlider = document.getElementById('threshSlider');
+        const threshValLabel = document.getElementById('threshValLabel');
+        const minSizeSlider = document.getElementById('minSizeSlider');
+        const minSizeValLabel = document.getElementById('minSizeValLabel');
+
+        const beepToggleBtn = document.getElementById('beepToggleBtn');
+        const soundOnIcon = document.getElementById('soundOnIcon');
+        const soundOffIcon = document.getElementById('soundOffIcon');
+
+        const saveBatchBtn = document.getElementById('saveBatchBtn');
+        const clearLogBtn = document.getElementById('clearLogBtn');
+        const logList = document.getElementById('logList');
+        const emptyLogMsg = document.getElementById('emptyLogMsg');
+        const totalBatchesEl = document.getElementById('totalBatchesEl');
+        const totalPartsEl = document.getElementById('totalPartsEl');
+
+        const msgBanner = document.getElementById('msgBanner');
+        const msgBannerText = document.getElementById('msgBannerText');
+
+        // --- Offscreen Canvases ---
+        // Synthetic demo source canvas (640x480 for crisp rendering)
+        const demoCanvas = document.createElement('canvas');
+        demoCanvas.width = 640;
+        demoCanvas.height = 480;
+        const demoCtx = demoCanvas.getContext('2d');
+
+        // Processing canvas (scaled to 320px width for 20-30 FPS on mobile)
+        const procCanvas = document.createElement('canvas');
+        const procCtx = procCanvas.getContext('2d', { willReadFrequently: true });
+
+        // --- App State ---
+        const state = {
+            mode: 'demo', // 'demo' | 'camera' | 'upload'
+            bgMode: 'dark-on-light', // 'dark-on-light' | 'light-on-dark'
+            autoOtsu: true,
+            manualThreshold: 130,
+            minPartSize: 35,
+            showMask: false,
+            targetCount: 10,
+            detectedCount: 0,
+            lastStatus: '',
+            beepEnabled: true,
+            cameraStream: null,
+            facingMode: 'environment',
+            isFrozen: false,
+            uploadedImage: null,
+            logs: [],
+            rafId: null,
+            lastFrameTime: performance.now(),
+            fpsSmooth: 30
+        };
+
+        // --- Web Audio API Beep ---
+        let audioCtx = null;
+        function playMatchBeep() {
+            if (!state.beepEnabled) return;
+            try {
+                if (!audioCtx) {
+                    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                    audioCtx = new AudioContextClass();
+                }
+                if (audioCtx.state === 'suspended') {
+                    audioCtx.resume();
+                }
+                const now = audioCtx.currentTime;
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(1046.5, now); // C6 crisp industrial beep
+                osc.frequency.setValueAtTime(1318.5, now + 0.08); // E6
+                gain.gain.setValueAtTime(0.15, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+                osc.start(now);
+                osc.stop(now + 0.23);
+            } catch (err) {
+                // Ignore audio errors if browser blocks autoplay
+            }
+        }
+
+        function showMessage(text) {
+            msgBannerText.textContent = text;
+            msgBanner.classList.remove('hidden');
+        }
+        function hideMessage() {
+            msgBanner.classList.add('hidden');
+        }
+
+        // --- Synthetic Sample Generator (Bolts, Hex Nuts, Washers) ---
+        function generateSyntheticParts() {
+            const w = demoCanvas.width;
+            const h = demoCanvas.height;
+            const isLightBg = state.bgMode === 'dark-on-light';
+
+            // 1. Draw clean contrasting background
+            demoCtx.fillStyle = isLightBg ? '#f4f4f0' : '#141518';
+            demoCtx.fillRect(0, 0, w, h);
+
+            // Subtle paper/mat grain
+            demoCtx.fillStyle = isLightBg ? 'rgba(0,0,0,0.015)' : 'rgba(255,255,255,0.015)';
+            for (let i = 0; i < 400; i++) {
+                demoCtx.fillRect(Math.random() * w, Math.random() * h, 2, 2);
+            }
+
+            // 2. Place random non-overlapping parts (between 7 and 14 parts)
+            const count = Math.floor(Math.random() * 8) + 7;
+            const placed = [];
+
+            for (let i = 0; i < count; i++) {
+                let tries = 0;
+                let x, y, radius;
+                const type = ['bolt', 'nut', 'washer'][Math.floor(Math.random() * 3)];
+                radius = type === 'bolt' ? 42 : 24;
+
+                while (tries < 60) {
+                    x = 65 + Math.random() * (w - 130);
+                    y = 65 + Math.random() * (h - 130);
+                    let overlap = false;
+                    for (const p of placed) {
+                        const dist = Math.hypot(x - p.x, y - p.y);
+                        if (dist < radius + p.radius + 18) {
+                            overlap = true;
+                            break;
+                        }
+                    }
+                    if (!overlap) {
+                        placed.push({ x, y, radius, type, angle: Math.random() * Math.PI * 2 });
+                        break;
+                    }
+                    tries++;
+                }
+            }
+
+            // 3. Render each metal part
+            for (const p of placed) {
+                demoCtx.save();
+                demoCtx.translate(p.x, p.y);
+                demoCtx.rotate(p.angle);
+
+                // Slight realistic shadow
+                demoCtx.shadowColor = isLightBg ? 'rgba(0,0,0,0.22)' : 'rgba(0,0,0,0.6)';
+                demoCtx.shadowBlur = 5;
+                demoCtx.shadowOffsetX = 2;
+                demoCtx.shadowOffsetY = 3;
+
+                const mainColor = isLightBg ? '#2c3038' : '#d4d8e0';
+                const highlightColor = isLightBg ? '#4b5260' : '#f8fafc';
+                const darkAccent = isLightBg ? '#181a1f' : '#94a3b8';
+
+                if (p.type === 'bolt') {
+                    // Threaded shaft
+                    demoCtx.fillStyle = mainColor;
+                    demoCtx.fillRect(-10, -7, 42, 14);
+                    // Thread lines
+                    demoCtx.strokeStyle = darkAccent;
+                    demoCtx.lineWidth = 1.5;
+                    for (let tx = 0; tx < 30; tx += 4) {
+                        demoCtx.beginPath();
+                        demoCtx.moveTo(tx, -7);
+                        demoCtx.lineTo(tx + 1.5, 7);
+                        demoCtx.stroke();
+                    }
+                    // Hex Bolt Head
+                    demoCtx.fillStyle = highlightColor;
+                    demoCtx.fillRect(-26, -13, 18, 26);
+                    demoCtx.strokeStyle = darkAccent;
+                    demoCtx.strokeRect(-26, -13, 18, 26);
+                } else if (p.type === 'nut') {
+                    // Hexagon Nut
+                    demoCtx.beginPath();
+                    for (let k = 0; k < 6; k++) {
+                        const a = (k * Math.PI) / 3;
+                        const hx = Math.cos(a) * 19;
+                        const hy = Math.sin(a) * 19;
+                        if (k === 0) demoCtx.moveTo(hx, hy);
+                        else demoCtx.lineTo(hx, hy);
+                    }
+                    demoCtx.closePath();
+                    demoCtx.fillStyle = mainColor;
+                    demoCtx.fill();
+                    demoCtx.lineWidth = 2;
+                    demoCtx.strokeStyle = highlightColor;
+                    demoCtx.stroke();
+
+                    // Inner hole
+                    demoCtx.shadowColor = 'transparent';
+                    demoCtx.beginPath();
+                    demoCtx.arc(0, 0, 8, 0, Math.PI * 2);
+                    demoCtx.fillStyle = isLightBg ? '#f4f4f0' : '#141518';
+                    demoCtx.fill();
+                } else {
+                    // Metal Washer
+                    demoCtx.beginPath();
+                    demoCtx.arc(0, 0, 18, 0, Math.PI * 2);
+                    demoCtx.fillStyle = mainColor;
+                    demoCtx.fill();
+                    demoCtx.lineWidth = 1.5;
+                    demoCtx.strokeStyle = highlightColor;
+                    demoCtx.stroke();
+
+                    // Inner hole
+                    demoCtx.shadowColor = 'transparent';
+                    demoCtx.beginPath();
+                    demoCtx.arc(0, 0, 9, 0, Math.PI * 2);
+                    demoCtx.fillStyle = isLightBg ? '#f4f4f0' : '#141518';
+                    demoCtx.fill();
+                }
+
+                demoCtx.restore();
+            }
+        }
+
+        // --- Computer Vision Engine (Pure JS) ---
+        // Reusable buffers to avoid GC pauses on mobile
+        let bufSize = 0;
+        let grayBuf, blurBuf, binBuf, visitedBuf, queueBuf;
+
+        function ensureBuffers(size) {
+            if (bufSize !== size) {
+                bufSize = size;
+                grayBuf = new Uint8Array(size);
+                blurBuf = new Uint8Array(size);
+                binBuf = new Uint8Array(size);
+                visitedBuf = new Uint8Array(size);
+                queueBuf = new Int32Array(size);
+            }
+        }
+
+        /**
+         * Computes Otsu's optimal threshold from a grayscale buffer
+         */
+        function computeOtsuThreshold(gray, totalPixels) {
+            const hist = new Int32Array(256);
+            for (let i = 0; i < totalPixels; i++) {
+                hist[gray[i]]++;
+            }
+
+            let sum = 0;
+            for (let t = 0; t < 256; t++) sum += t * hist[t];
+
+            let sumB = 0;
+            let wB = 0;
+            let wF = 0;
+            let maxVar = 0;
+            let threshold = 128;
+
+            for (let t = 0; t < 256; t++) {
+                wB += hist[t];
+                if (wB === 0) continue;
+                wF = totalPixels - wB;
+                if (wF === 0) break;
+
+                sumB += t * hist[t];
+                const mB = sumB / wB;
+                const mF = (sum - sumB) / wF;
+                const varBetween = wB * wF * (mB - mF) * (mB - mF);
+
+                if (varBetween > maxVar) {
+                    maxVar = varBetween;
+                    threshold = t;
+                }
+            }
+            return threshold;
+        }
+
+        /**
+         * Processes a source element (canvas, video, or image), detects parts, and draws overlays
+         */
+        function processFrame(source, srcW, srcH) {
+            if (!srcW || !srcH) return;
+
+            // 1. Resize display canvas to match source aspect ratio cleanly
+            const dispW = 640;
+            const dispH = Math.round((srcH / srcW) * dispW);
+            if (displayCanvas.width !== dispW || displayCanvas.height !== dispH) {
+                displayCanvas.width = dispW;
+                displayCanvas.height = dispH;
+            }
+
+            // 2. Resize offscreen processing canvas (~320px width for fast 20-30 FPS)
+            const procW = 320;
+            const procH = Math.round((srcH / srcW) * procW);
+            if (procCanvas.width !== procW || procCanvas.height !== procH) {
+                procCanvas.width = procW;
+                procCanvas.height = procH;
+            }
+
+            // Draw source onto processing canvas
+            procCtx.drawImage(source, 0, 0, procW, procH);
+            const imgData = procCtx.getImageData(0, 0, procW, procH);
+            const data = imgData.data;
+            const totalPixels = procW * procH;
+
+            ensureBuffers(totalPixels);
+
+            // 3. Grayscale conversion (Rec. 601 luminance)
+            for (let i = 0, p = 0; i < totalPixels; i++, p += 4) {
+                grayBuf[i] = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8;
+            }
+
+            // 4. Fast 3x3 Box Blur to suppress camera noise & grain
+            for (let y = 1; y < procH - 1; y++) {
+                const row = y * procW;
+                for (let x = 1; x < procW - 1; x++) {
+                    const idx = row + x;
+                    const sum =
+                        grayBuf[idx - procW - 1] + grayBuf[idx - procW] + grayBuf[idx - procW + 1] +
+                        grayBuf[idx - 1]         + grayBuf[idx]         + grayBuf[idx + 1] +
+                        grayBuf[idx + procW - 1] + grayBuf[idx + procW] + grayBuf[idx + procW + 1];
+                    blurBuf[idx] = (sum * 28) >> 8; // approx / 9
+                }
+            }
+
+            // 5. Binary Thresholding (Auto Otsu or Manual)
+            let thresh = state.manualThreshold;
+            if (state.autoOtsu) {
+                thresh = computeOtsuThreshold(blurBuf, totalPixels);
+                threshValLabel.textContent = thresh + ' (Auto)';
+            }
+
+            const darkOnLight = state.bgMode === 'dark-on-light';
+            for (let i = 0; i < totalPixels; i++) {
+                binBuf[i] = darkOnLight ? (blurBuf[i] < thresh ? 1 : 0) : (blurBuf[i] > thresh ? 1 : 0);
+            }
+
+            // 6. Connected-Component Labeling (Iterative BFS Flood Fill)
+            visitedBuf.fill(0);
+            const objects = [];
+            const minArea = state.minPartSize;
+            const maxArea = totalPixels * 0.42; // Ignore giant background artifacts
+
+            for (let y = 2; y < procH - 2; y++) {
+                const row = y * procW;
+                for (let x = 2; x < procW - 2; x++) {
+                    const startIdx = row + x;
+                    if (binBuf[startIdx] === 1 && visitedBuf[startIdx] === 0) {
+                        let head = 0;
+                        let tail = 0;
+                        queueBuf[tail++] = startIdx;
+                        visitedBuf[startIdx] = 1;
+
+                        let area = 0;
+                        let minX = x, maxX = x, minY = y, maxY = y;
+                        let sumX = 0, sumY = 0;
+
+                        while (head < tail) {
+                            const curr = queueBuf[head++];
+                            const cx = curr % procW;
+                            const cy = (curr - cx) / procW;
+
+                            area++;
+                            sumX += cx;
+                            sumY += cy;
+                            if (cx < minX) minX = cx;
+                            if (cx > maxX) maxX = cx;
+                            if (cy < minY) minY = cy;
+                            if (cy > maxY) maxY = cy;
+
+                            // 4-connected neighbors
+                            if (cx + 1 < procW) {
+                                const n = curr + 1;
+                                if (binBuf[n] === 1 && visitedBuf[n] === 0) {
+                                    visitedBuf[n] = 1;
+                                    queueBuf[tail++] = n;
+                                }
+                            }
+                            if (cx - 1 >= 0) {
+                                const n = curr - 1;
+                                if (binBuf[n] === 1 && visitedBuf[n] === 0) {
+                                    visitedBuf[n] = 1;
+                                    queueBuf[tail++] = n;
+                                }
+                            }
+                            if (cy + 1 < procH) {
+                                const n = curr + procW;
+                                if (binBuf[n] === 1 && visitedBuf[n] === 0) {
+                                    visitedBuf[n] = 1;
+                                    queueBuf[tail++] = n;
+                                }
+                            }
+                            if (cy - 1 >= 0) {
+                                const n = curr - procW;
+                                if (binBuf[n] === 1 && visitedBuf[n] === 0) {
+                                    visitedBuf[n] = 1;
+                                    queueBuf[tail++] = n;
+                                }
+                            }
+                        }
+
+                        if (area >= minArea && area <= maxArea) {
+                            objects.push({
+                                minX, maxX, minY, maxY,
+                                cx: sumX / area,
+                                cy: sumY / area,
+                                area
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Sort detected objects cleanly (top-to-bottom bands, then left-to-right)
+            objects.sort((a, b) => {
+                const rowDiff = Math.floor(a.cy / 25) - Math.floor(b.cy / 25);
+                return rowDiff !== 0 ? rowDiff : a.cx - b.cx;
+            });
+
+            // 7. Render onto Display Canvas
+            if (state.showMask) {
+                // Render binary mask for debugging lighting/threshold
+                for (let i = 0, p = 0; i < totalPixels; i++, p += 4) {
+                    const v = binBuf[i] ? 255 : 15;
+                    data[p] = v;
+                    data[p + 1] = v;
+                    data[p + 2] = v;
+                    data[p + 3] = 255;
+                }
+                procCtx.putImageData(imgData, 0, 0);
+                displayCtx.imageSmoothingEnabled = false;
+                displayCtx.drawImage(procCanvas, 0, 0, dispW, dispH);
+            } else {
+                displayCtx.imageSmoothingEnabled = true;
+                displayCtx.drawImage(source, 0, 0, dispW, dispH);
+            }
+
+            // 8. Draw Neon-Green Bounding Boxes, Center Dots & Numbered Badges
+            const scaleX = dispW / procW;
+            const scaleY = dispH / procH;
+
+            displayCtx.lineWidth = 2.5;
+            displayCtx.font = 'bold 13px Inter, sans-serif';
+            displayCtx.textAlign = 'center';
+            displayCtx.textBaseline = 'middle';
+
+            for (let i = 0; i < objects.length; i++) {
+                const obj = objects[i];
+                const bx = obj.minX * scaleX - 3;
+                const by = obj.minY * scaleY - 3;
+                const bw = (obj.maxX - obj.minX) * scaleX + 6;
+                const bh = (obj.maxY - obj.minY) * scaleY + 6;
+                const cx = obj.cx * scaleX;
+                const cy = obj.cy * scaleY;
+
+                // Bounding box
+                displayCtx.strokeStyle = '#10b981'; // emerald-500
+                displayCtx.strokeRect(bx, by, bw, bh);
+
+                // Center dot
+                displayCtx.fillStyle = '#34d399';
+                displayCtx.beginPath();
+                displayCtx.arc(cx, cy, 3.5, 0, Math.PI * 2);
+                displayCtx.fill();
+
+                // Numbered badge
+                const label = String(i + 1);
+                const badgeX = Math.max(14, Math.min(dispW - 14, bx + 12));
+                const badgeY = Math.max(14, by - 10);
+
+                displayCtx.fillStyle = '#10b981';
+                displayCtx.beginPath();
+                displayCtx.arc(badgeX, badgeY, 11, 0, Math.PI * 2);
+                displayCtx.fill();
+
+                displayCtx.fillStyle = '#022c22';
+                displayCtx.fillText(label, badgeX, badgeY + 0.5);
+            }
+
+            // 9. Update Count & Batch Verification UI
+            updateCountUI(objects.length);
+        }
+
+        // --- Batch Verification UI ---
+        function updateCountUI(count) {
+            state.detectedCount = count;
+            detectedCountEl.textContent = count;
+
+            const diff = count - state.targetCount;
+            let newStatus = '';
+
+            statusCard.classList.remove('status-glow-ok', 'status-glow-short', 'status-glow-extra');
+
+            if (diff === 0) {
+                newStatus = 'OK';
+                statusBadge.textContent = 'MATCH / OK ✅';
+                statusBadge.className = 'w-full py-2 px-3 rounded-xl text-center font-extrabold text-xs tracking-wide border bg-emerald-500/20 text-emerald-400 border-emerald-500/50';
+                statusCard.classList.add('status-glow-ok');
+                detectedCountEl.className = 'text-5xl font-extrabold text-emerald-400 leading-none my-1 tabular-nums';
+
+                if (state.lastStatus !== 'OK') {
+                    playMatchBeep();
+                }
+            } else if (diff < 0) {
+                newStatus = 'SHORT';
+                statusBadge.textContent = `SHORT (${diff})`;
+                statusBadge.className = 'w-full py-2 px-3 rounded-xl text-center font-extrabold text-xs tracking-wide border bg-amber-500/15 text-amber-400 border-amber-500/40';
+                statusCard.classList.add('status-glow-short');
+                detectedCountEl.className = 'text-5xl font-extrabold text-amber-400 leading-none my-1 tabular-nums';
+            } else {
+                newStatus = 'EXTRA';
+                statusBadge.textContent = `EXTRA (+${diff})`;
+                statusBadge.className = 'w-full py-2 px-3 rounded-xl text-center font-extrabold text-xs tracking-wide border bg-red-500/20 text-red-400 border-red-500/50';
+                statusCard.classList.add('status-glow-extra');
+                detectedCountEl.className = 'text-5xl font-extrabold text-red-400 leading-none my-1 tabular-nums';
+            }
+
+            state.lastStatus = newStatus;
+        }
+
+        // --- Main Processing Loop ---
+        function mainLoop(now) {
+            const dt = now - state.lastFrameTime;
+            state.lastFrameTime = now;
+            if (dt > 0) {
+                state.fpsSmooth = state.fpsSmooth * 0.9 + (1000 / dt) * 0.1;
+                fpsBadge.textContent = Math.round(state.fpsSmooth) + ' FPS';
+            }
+
+            if (state.mode === 'demo') {
+                processFrame(demoCanvas, demoCanvas.width, demoCanvas.height);
+            } else if (state.mode === 'camera') {
+                if (!state.isFrozen && cameraVideo.readyState >= 2) {
+                    processFrame(cameraVideo, cameraVideo.videoWidth, cameraVideo.videoHeight);
+                }
+            } else if (state.mode === 'upload') {
+                if (state.uploadedImage) {
+                    processFrame(state.uploadedImage, state.uploadedImage.naturalWidth, state.uploadedImage.naturalHeight);
+                }
+            }
+
+            state.rafId = requestAnimationFrame(mainLoop);
+        }
+
+        // --- Camera Management ---
+        async function startCamera() {
+            stopCamera();
+            hideMessage();
+            try {
+                if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                    throw new Error('Camera API not supported in this browser.');
+                }
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: {
+                        facingMode: { ideal: state.facingMode },
+                        width: { ideal: 640 },
+                        height: { ideal: 480 }
+                    },
+                    audio: false
+                });
+                state.cameraStream = stream;
+                cameraVideo.srcObject = stream;
+                await cameraVideo.play();
+                state.isFrozen = false;
+                freezeBtn.textContent = '⏸️ Freeze';
+            } catch (err) {
+                showMessage('Camera start nahi ho paya (Permission allow karein ya HTTPS use karein). Sample Demo par switch kar sakte hain.');
+            }
+        }
+
+        function stopCamera() {
+            if (state.cameraStream) {
+                state.cameraStream.getTracks().forEach(t => t.stop());
+                state.cameraStream = null;
+            }
+            cameraVideo.srcObject = null;
+        }
+
+        // --- Tab Switching ---
+        function setMode(newMode) {
+            state.mode = newMode;
+            hideMessage();
+
+            // Reset tab styles
+            [tabDemo, tabCamera, tabUpload].forEach(btn => {
+                btn.className = 'tab-btn py-2.5 px-2 rounded-xl text-xs font-bold transition text-zinc-400 hover:text-white hover:bg-zinc-800';
+            });
+            demoControls.classList.add('hidden');
+            cameraControls.classList.add('hidden');
+            cameraControls.classList.remove('flex');
+            uploadControls.classList.add('hidden');
+            uploadControls.classList.remove('flex');
+
+            if (newMode !== 'camera') {
+                stopCamera();
+            }
+
+            if (newMode === 'demo') {
+                tabDemo.className = 'tab-btn py-2.5 px-2 rounded-xl text-xs font-bold transition bg-emerald-600 text-white shadow';
+                demoControls.classList.remove('hidden');
+                sourceTag.textContent = 'Sample Demo';
+            } else if (newMode === 'camera') {
+                tabCamera.className = 'tab-btn py-2.5 px-2 rounded-xl text-xs font-bold transition bg-emerald-600 text-white shadow';
+                cameraControls.classList.remove('hidden');
+                cameraControls.classList.add('flex');
+                sourceTag.textContent = 'Live Camera';
+                startCamera();
+            } else if (newMode === 'upload') {
+                tabUpload.className = 'tab-btn py-2.5 px-2 rounded-xl text-xs font-bold transition bg-emerald-600 text-white shadow';
+                uploadControls.classList.remove('hidden');
+                uploadControls.classList.add('flex');
+                sourceTag.textContent = 'Photo Mode';
+                if (!state.uploadedImage) {
+                    // Prompt user to pick a photo
+                    displayCtx.fillStyle = '#09090b';
+                    displayCtx.fillRect(0, 0, displayCanvas.width, displayCanvas.height);
+                    displayCtx.fillStyle = '#71717a';
+                    displayCtx.font = 'bold 16px Inter, sans-serif';
+                    displayCtx.textAlign = 'center';
+                    displayCtx.fillText('Tap "Pick Photo" below to test an image', displayCanvas.width / 2, displayCanvas.height / 2);
+                }
+            }
+        }
+
+        // --- Event Listeners ---
+        tabDemo.addEventListener('click', () => setMode('demo'));
+        tabCamera.addEventListener('click', () => setMode('camera'));
+        tabUpload.addEventListener('click', () => setMode('upload'));
+
+        randomizeBtn.addEventListener('click', () => {
+            generateSyntheticParts();
+        });
+
+        switchCamBtn.addEventListener('click', () => {
+            state.facingMode = state.facingMode === 'environment' ? 'user' : 'environment';
+            startCamera();
+        });
+
+        freezeBtn.addEventListener('click', () => {
+            state.isFrozen = !state.isFrozen;
+            freezeBtn.textContent = state.isFrozen ? '▶️ Resume' : '⏸️ Freeze';
+            freezeBtn.className = state.isFrozen
+                ? 'bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white text-xs font-bold px-4 py-2 rounded-xl shadow-lg transition'
+                : 'bg-amber-600 hover:bg-amber-500 active:scale-95 text-white text-xs font-bold px-4 py-2 rounded-xl shadow-lg transition';
+        });
+
+        pickPhotoBtn.addEventListener('click', () => photoInput.click());
+        photoInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            uploadFileName.textContent = file.name;
+            const reader = new FileReader();
+            reader.onload = (ev) => {
+                const img = new Image();
+                img.onload = () => {
+                    state.uploadedImage = img;
+                };
+                img.src = ev.target.result;
+            };
+            reader.readAsDataURL(file);
+        });
+
+        maskToggleBtn.addEventListener('click', () => {
+            state.showMask = !state.showMask;
+            maskToggleBtn.textContent = state.showMask ? 'Mask: ON' : 'Mask: OFF';
+            maskToggleBtn.className = state.showMask
+                ? 'bg-emerald-600 text-[11px] font-bold text-white px-2.5 py-1 rounded-lg border border-emerald-400'
+                : 'bg-black/70 backdrop-blur-sm text-[11px] font-semibold text-zinc-300 px-2.5 py-1 rounded-lg border border-white/10 hover:bg-zinc-800';
+        });
+
+        // Target Count Controls
+        function updateTarget(val) {
+            const clean = Math.max(1, Math.min(500, parseInt(val, 10) || 1));
+            state.targetCount = clean;
+            targetInput.value = clean;
+            updateCountUI(state.detectedCount);
+        }
+        targetMinusBtn.addEventListener('click', () => updateTarget(state.targetCount - 1));
+        targetPlusBtn.addEventListener('click', () => updateTarget(state.targetCount + 1));
+        targetInput.addEventListener('change', (e) => updateTarget(e.target.value));
+
+        // Background Mode Controls
+        bgLightBtn.addEventListener('click', () => {
+            state.bgMode = 'dark-on-light';
+            bgLightBtn.className = 'py-2 px-2.5 rounded-xl text-xs font-semibold border transition bg-zinc-100 text-zinc-900 border-white';
+            bgDarkBtn.className = 'py-2 px-2.5 rounded-xl text-xs font-semibold border transition bg-zinc-950 text-zinc-400 border-zinc-800 hover:text-zinc-200';
+            if (state.mode === 'demo') generateSyntheticParts();
+        });
+
+        bgDarkBtn.addEventListener('click', () => {
+            state.bgMode = 'light-on-dark';
+            bgDarkBtn.className = 'py-2 px-2.5 rounded-xl text-xs font-semibold border transition bg-zinc-800 text-white border-emerald-500';
+            bgLightBtn.className = 'py-2 px-2.5 rounded-xl text-xs font-semibold border transition bg-zinc-950 text-zinc-400 border-zinc-800 hover:text-zinc-200';
+            if (state.mode === 'demo') generateSyntheticParts();
+        });
+
+        // Threshold & Size Sliders
+        autoOtsuToggle.addEventListener('change', (e) => {
+            state.autoOtsu = e.target.checked;
+            if (state.autoOtsu) {
+                manualThreshContainer.classList.add('opacity-45', 'pointer-events-none');
+            } else {
+                manualThreshContainer.classList.remove('opacity-45', 'pointer-events-none');
+                threshValLabel.textContent = state.manualThreshold;
+            }
+        });
+
+        threshSlider.addEventListener('input', (e) => {
+            state.manualThreshold = parseInt(e.target.value, 10);
+            threshValLabel.textContent = state.manualThreshold;
+        });
+
+        minSizeSlider.addEventListener('input', (e) => {
+            state.minPartSize = parseInt(e.target.value, 10);
+            minSizeValLabel.textContent = state.minPartSize + ' px';
+        });
+
+        // Beep Toggle
+        beepToggleBtn.addEventListener('click', () => {
+            state.beepEnabled = !state.beepEnabled;
+            soundOnIcon.classList.toggle('hidden', !state.beepEnabled);
+            soundOffIcon.classList.toggle('hidden', state.beepEnabled);
+        });
+
+        // Batch Logger
+        function renderLogs() {
+            totalBatchesEl.textContent = state.logs.length;
+            const sum = state.logs.reduce((acc, item) => acc + item.count, 0);
+            totalPartsEl.textContent = sum;
+
+            if (state.logs.length === 0) {
+                logList.innerHTML = '<p class="text-xs text-zinc-500 text-center py-4">Abhi koi batch save nahi hua hai.</p>';
+                return;
+            }
+
+            logList.innerHTML = state.logs.map((entry, idx) => {
+                const badgeClass =
+                    entry.status === 'OK'
+                        ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
+                        : entry.status === 'SHORT'
+                        ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
+                        : 'bg-red-500/20 text-red-400 border-red-500/40';
+                return `
+                    <div class="flex items-center justify-between bg-zinc-950/80 border border-zinc-800 rounded-xl px-3 py-2 text-xs">
+                        <div class="flex items-center gap-2.5">
+                            <span class="text-zinc-500 font-mono">#${state.logs.length - idx}</span>
+                            <div>
+                                <span class="font-bold text-white">${entry.count} parts</span>
+                                <span class="text-zinc-500 text-[11px]"> / ${entry.target}</span>
+                                <p class="text-[10px] text-zinc-500">${entry.time}</p>
+                            </div>
+                        </div>
+                        <span class="px-2 py-0.5 rounded-lg text-[10px] font-bold border ${badgeClass}">
+                            ${entry.status}
+                        </span>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        saveBatchBtn.addEventListener('click', () => {
+            const now = new Date();
+            const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            state.logs.unshift({
+                count: state.detectedCount,
+                target: state.targetCount,
+                status: state.lastStatus || 'SHORT',
+                time: timeStr
+            });
+            renderLogs();
+        });
+
+        clearLogBtn.addEventListener('click', () => {
+            state.logs = [];
+            renderLogs();
+        });
+
+        // --- Initialization ---
+        window.onload = function () {
+            generateSyntheticParts();
+            state.rafId = requestAnimationFrame(mainLoop);
+        };
+    </script>
 </body>
-  </html>
-  
+</html>
+```
